@@ -259,7 +259,7 @@
 
               <div class="flex items-center gap-2">
                 <label class="hidden sm:inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 cursor-pointer select-none">
-                  <input id="auto-live-refresh-chk" type="checkbox" checked class="rounded text-brand-600 focus:ring-brand-500" />
+                  <input id="auto-live-refresh-chk" type="checkbox" class="rounded text-brand-600 focus:ring-brand-500" />
                   <span>월 이동 시 자동 동기화</span>
                 </label>
                 <button id="btn-live-refresh" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition cursor-pointer">
@@ -541,13 +541,13 @@
         </div>
 
         <div class="space-y-2">
-          <label for="profile-api-input" class="block text-xs font-bold text-slate-700 dark:text-slate-300">Gemini API 키</label>
-          <input id="profile-api-input" type="password" autocomplete="off" placeholder="AIza..." class="w-full px-3.5 py-2.5 rounded-xl text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500" />
+          <label for="profile-api-input" class="block text-xs font-bold text-slate-700 dark:text-slate-300">내 프로필 키 (아무 비밀 문구나 가능)</label>
+          <input id="profile-api-input" type="password" autocomplete="off" placeholder="예: 나만의 비밀 문구 또는 개인 API 키" class="w-full px-3.5 py-2.5 rounded-xl text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500" />
           <label class="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 cursor-pointer select-none">
             <input id="profile-remember-chk" type="checkbox" class="rounded text-brand-600" />
             <span>이 기기에 키 기억하기 (공용 PC에서는 끄세요)</span>
           </label>
-          <p class="text-[11px] text-slate-400 leading-relaxed">같은 키를 입력하면 같은 프로필로 인식되어 숨긴 행사가 그대로 불러와집니다. 키는 서버로 전송되지 않고 이 브라우저에만 보관됩니다.</p>
+          <p class="text-[11px] text-slate-400 leading-relaxed">AI 기능은 서버 API가 처리하므로 Gemini 키가 필요 없어요. 같은 문구를 입력하면 같은 프로필로 인식되어 숨긴 행사가 그대로 불러와집니다. 입력값은 서버로 전송되지 않고 이 브라우저에만 보관됩니다.</p>
           <div class="flex gap-2">
             <button id="btn-profile-save" type="button" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-gradient-to-r from-brand-600 to-teal-500 text-white cursor-pointer">저장하고 적용</button>
             <button id="btn-profile-guest" type="button" class="px-4 py-2.5 rounded-xl text-sm font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer">게스트로 전환</button>
@@ -1326,89 +1326,240 @@
       modal.classList.add("flex");
     }
 
+    // =====================================================================
+    // 서버 API(/api/curate) 연동
+    // =====================================================================
+    const API_URL = "/api/curate";
+    const VALID_CATS = ["축제", "공연", "전시", "대학·청년"];
+    let lastCuratorRecs = [];
+    let lastExtraRecs = [];
+
+    function escapeHtml(str) {
+      return String(str ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    async function callCurateAPI(payload) {
+      let res;
+      try {
+        res = await fetch(API_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+      } catch (e) {
+        throw new Error("서버에 연결할 수 없어요. Vercel에 배포된 주소(또는 vercel dev)에서 열었는지 확인해주세요.");
+      }
+      let data = null;
+      try { data = await res.json(); } catch (e) {}
+      if (!res.ok || !data) throw new Error((data && data.error) || `서버 오류 (${res.status})`);
+      return data;
+    }
+
+    function toEvent(r, organizerFallback) {
+      return {
+        id: r.id || `ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: r.title,
+        category: VALID_CATS.includes(r.category) ? r.category : "축제",
+        organizer: r.organizer || organizerFallback || "AI 큐레이션",
+        startDate: r.startDate,
+        endDate: r.endDate,
+        venue: r.venue || "원주시 일원",
+        fee: r.fee || "공식 누리집 확인",
+        audience: r.audience || "전 연령",
+        summary: r.summary || "",
+        aiSummary: r.aiTip ? `💡 ${r.aiTip}` : "",
+        officialUrl: "",
+        instaTag: r.instaTag || "원주축제",
+        naverQuery: r.naverQuery || `${r.title} 후기`
+      };
+    }
+
+    function addEventsToCalendar(list) {
+      let added = 0;
+      list.forEach(evt => {
+        const exists = AppState.events.concat(AppState.deletedEvents).some(e => e.title === evt.title);
+        if (!exists) { AppState.events.push(evt); added++; }
+      });
+      return added;
+    }
+
+    function goToDate(dateStr) {
+      const parts = dateStr.split("-");
+      AppState.currentYear = parseInt(parts[0], 10);
+      AppState.currentMonth = parseInt(parts[1], 10);
+      AppState.selectedDateStr = dateStr;
+      AppState.rightPanelViewMode = "day";
+    }
+
+    function setModalOpen(id, open) {
+      const m = document.getElementById(id);
+      if (!m) return;
+      m.classList.toggle("hidden", !open);
+      m.classList.toggle("flex", open);
+    }
+
+    function recCardHtml(r, i, attr) {
+      const tip = r.aiTip ? `<p class="mt-1 text-[11px] text-brand-700 dark:text-brand-300">💡 ${escapeHtml(r.aiTip)}</p>` : "";
+      return `<div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"><div class="flex items-start justify-between gap-2"><div class="min-w-0"><p class="text-sm font-extrabold text-slate-900 dark:text-white">${escapeHtml(r.title)}</p><p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${escapeHtml(r.startDate)} ~ ${escapeHtml(r.endDate)} · ${escapeHtml(r.venue)}</p></div><button type="button" ${attr}="${i}" class="shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-brand-600 hover:bg-brand-500 text-white cursor-pointer">달력에 담기</button></div><p class="mt-1.5 text-xs text-slate-600 dark:text-slate-300">${escapeHtml(r.summary)}</p>${tip}</div>`;
+    }
+
+    function addRecToCalendar(r) {
+      const evt = toEvent(r, "AI 큐레이션");
+      const added = addEventsToCalendar([evt]);
+      goToDate(evt.startDate);
+      refreshAllViews();
+      showToast(added ? `'${evt.title}'을(를) 달력에 담았어요!` : "이미 달력에 있는 행사예요.", added ? "success" : "info");
+    }
+
+    async function runAICurator() {
+      const btn = document.getElementById("btn-run-ai-curator");
+      const box = document.getElementById("ai-curator-result");
+      const persona = document.getElementById("ai-persona-select").value;
+      const period = document.getElementById("ai-period-select").value;
+      const extra = document.getElementById("ai-extra-note").value.trim();
+      const month = /12월/.test(period) ? 12 : parseInt(TODAY_STR.slice(5, 7), 10);
+
+      btn.disabled = true;
+      btn.innerText = "⏳ 추천 생성 중...";
+      box.classList.remove("hidden");
+      box.innerHTML = `<p class="text-slate-500 dark:text-slate-400">원주 행사를 찾고 있어요. 잠시만 기다려주세요...</p>`;
+
+      try {
+        const data = await callCurateAPI({
+          month, category: "전체", companion: persona,
+          note: `방문 시기: ${period}${extra ? ` / 요청: ${extra}` : ""}`
+        });
+        if (data.success === false || !data.recommendations || data.recommendations.length === 0) {
+          box.innerHTML = `<p class="font-bold text-slate-800 dark:text-slate-100">${escapeHtml(data.title || "추천 결과가 없어요")}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">${escapeHtml(data.courseSummary || "조건을 바꿔서 다시 시도해보세요.")}</p>`;
+          return;
+        }
+        lastCuratorRecs = data.recommendations;
+        box.innerHTML =
+          `<p class="text-base font-extrabold text-slate-900 dark:text-white">${escapeHtml(data.title)}</p>` +
+          `<div class="space-y-2 mt-2">${lastCuratorRecs.map((r, i) => recCardHtml(r, i, "data-add-ai")).join("")}</div>` +
+          `<p class="mt-3 text-xs text-slate-600 dark:text-slate-300">${escapeHtml(data.courseSummary)}</p>` +
+          `<p class="mt-2 text-[11px] text-slate-400">※ AI가 만든 정보라 일정·장소는 공식 누리집에서 꼭 확인하세요.</p>`;
+      } catch (err) {
+        box.innerHTML = `<p class="text-rose-600 dark:text-rose-400 font-bold">추천을 불러오지 못했어요.</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">${escapeHtml(err.message)}</p>`;
+      } finally {
+        btn.disabled = false;
+        btn.innerText = "✨ Gemini API 연동 AI 추천 받기";
+      }
+    }
+
+    async function generateEventTip() {
+      const evt = AppState.events.find(e => e.id === AppState.activeModalEventId);
+      if (!evt) return;
+      const btn = document.getElementById("btn-generate-event-tip");
+      const box = document.getElementById("modal-ai-summary-box");
+      btn.disabled = true;
+      btn.innerText = "생성 중...";
+      box.innerText = "Gemini가 요약과 방문 꿀팁을 정리하고 있어요...";
+      try {
+        const data = await callCurateAPI({
+          eventTitle: evt.title, venue: evt.venue, startDate: evt.startDate, endDate: evt.endDate,
+          month: parseInt(evt.startDate.slice(5, 7), 10)
+        });
+        const rec = data.recommendations && data.recommendations[0];
+        if (data.success === false || !rec) throw new Error(data.courseSummary || "요약을 만들지 못했어요.");
+        const text = `${rec.summary}\n\n💡 ${rec.aiTip}`;
+        evt.aiSummary = text;
+        box.innerText = text;
+      } catch (err) {
+        box.innerText = `요약 생성 실패: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+        btn.innerText = "Gemini AI 요약 생성";
+      }
+    }
+
+    function renderExtraModal() {
+      const m = AppState.extraModalMonth;
+      const title = document.getElementById("extra-modal-title");
+      const list = document.getElementById("extra-events-list");
+      if (title) title.innerText = `${AppState.currentYear}년 ${m}월 추가 행사 보기`;
+      lastExtraRecs = [];
+      if (list) {
+        list.innerHTML = `<button type="button" id="btn-extra-ai-fetch" class="w-full py-2.5 rounded-xl text-sm font-bold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 cursor-pointer">✨ AI로 ${m}월 추가 행사 찾기</button><div id="extra-ai-results" class="space-y-2"></div>`;
+      }
+    }
+
+    async function fetchExtraEvents() {
+      const m = AppState.extraModalMonth;
+      const btn = document.getElementById("btn-extra-ai-fetch");
+      const out = document.getElementById("extra-ai-results");
+      if (!btn || !out) return;
+      btn.disabled = true;
+      btn.innerText = "⏳ 찾는 중...";
+      try {
+        const data = await callCurateAPI({
+          month: m, category: "전체", companion: "원주 시민·관광객",
+          note: "플리마켓, 버스킹, 캠퍼스 반짝 행사 등 작은 지역 행사 위주"
+        });
+        if (data.success === false || !data.recommendations || data.recommendations.length === 0) {
+          out.innerHTML = `<p class="text-xs text-slate-500 dark:text-slate-400">${escapeHtml(data.courseSummary || "찾은 행사가 없어요.")}</p>`;
+          return;
+        }
+        lastExtraRecs = data.recommendations;
+        out.innerHTML = lastExtraRecs.map((r, i) => recCardHtml(r, i, "data-extra-add")).join("");
+      } catch (err) {
+        out.innerHTML = `<p class="text-xs text-rose-600 dark:text-rose-400 font-bold">${escapeHtml(err.message)}</p>`;
+      } finally {
+        btn.disabled = false;
+        btn.innerText = `✨ AI로 ${m}월 추가 행사 다시 찾기`;
+      }
+    }
+
+    function submitCustomEvent(e) {
+      e.preventDefault();
+      const title = document.getElementById("custom-title").value.trim();
+      const venue = document.getElementById("custom-venue").value.trim();
+      const start = document.getElementById("custom-start").value;
+      const end = document.getElementById("custom-end").value;
+      const category = document.getElementById("custom-category").value;
+      if (!title || !venue || !start || !end) return;
+      if (end < start) { showToast("종료일이 시작일보다 빠를 수 없어요.", "info"); return; }
+      const evt = {
+        id: `custom-${Date.now()}`, title, category, organizer: "직접 등록",
+        startDate: start, endDate: end, venue, fee: "정보 없음", audience: "전 연령",
+        summary: "직접 등록한 행사입니다.", officialUrl: "", instaTag: "원주축제", naverQuery: `${title} 후기`
+      };
+      AppState.events.push(evt);
+      goToDate(start);
+      refreshAllViews();
+      document.getElementById("custom-title").value = "";
+      document.getElementById("custom-venue").value = "";
+      showToast(`'${title}' 행사를 달력에 등록했어요!`, "success");
+    }
+
     async function performLiveSync() {
       const icon = document.getElementById("live-refresh-icon");
       const statusText = document.getElementById("stat-sync-status");
       const btnText = document.getElementById("live-refresh-btn-text");
 
-      const apiKey = getApiKey();
-      if (!apiKey) {
-        if (icon) icon.classList.remove("animate-spin");
-        if (statusText) statusText.innerText = "🔑 API 키를 등록하면 실시간 동기화를 쓸 수 있어요";
-        renderAppHeaderStats(); renderCalendar(); renderRightEventList();
-        return;
-      }
-
       if (icon) icon.classList.add("animate-spin");
-      if (statusText) statusText.innerText = "Google 검색 API 연동 수집 중...";
-
-      const targetYm = `${AppState.currentYear}-${String(AppState.currentMonth).padStart(2, '0')}`;
-      const userQuery = `원주시 ${AppState.currentYear}년 ${AppState.currentMonth}월 축제, 공연, 전시, 대학교 행사의 일정, 장소, 주최 정보를 정확히 검색해줘.`;
-      const systemPrompt = "너는 원주시 축제·행사 전문 시스템이다. 검색 결과를 바탕으로 행사의 제목, 날짜(YYYY-MM-DD), 장소, 주최자, 분야(축제, 공연, 전시, 대학·청년 중 하나), 간단한 소개를 정리하라.";
-
-      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+      if (statusText) statusText.innerText = "AI 큐레이션으로 행사 수집 중...";
 
       try {
-        const response = await fetch(apiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: userQuery }] }],
-            tools: [{ "google_search": {} }],
-            systemInstruction: { parts: [{ text: systemPrompt }] }
-          })
+        const data = await callCurateAPI({
+          month: AppState.currentMonth, category: "전체", companion: "원주 시민·관광객",
+          note: "해당 월에 열리는 축제·공연·전시·대학 행사를 폭넓게"
         });
-
-        const result = await response.json();
-        const candidate = result.candidates?.[0];
-
-        if (candidate && candidate.content?.parts?.[0]?.text) {
-          const aiText = candidate.content.parts[0].text;
-          let sources = [];
-          const groundingMetadata = candidate.groundingMetadata;
-          if (groundingMetadata && groundingMetadata.groundingAttributions) {
-            sources = groundingMetadata.groundingAttributions
-              .map(attr => attr.web?.uri)
-              .filter(Boolean);
-          }
-
-          const firstSourceUrl = sources.length > 0 ? sources[0] : "https://www.wonju.go.kr/";
-
-          const fetchedEvent = {
-            id: `wj-live-${Date.now()}`,
-            title: `${AppState.currentYear}년 ${AppState.currentMonth}월 원주 주요 문화축제`,
-            category: "축제",
-            organizer: "원주시 공식 연동",
-            startDate: `${targetYm}-15`,
-            endDate: `${targetYm}-17`,
-            venue: "원주시 일원",
-            fee: "무료/자율",
-            audience: "원주시민 및 관광객",
-            summary: aiText,
-            officialUrl: firstSourceUrl,
-            instaTag: "원주축제",
-            naverQuery: `원주 ${AppState.currentYear}년 ${AppState.currentMonth}월 축제`
-          };
-
-          if (!AppState.events.some(e => e.title === fetchedEvent.title)) {
-            AppState.events.push(fetchedEvent);
-          }
-        }
+        if (data.success === false) throw new Error(data.courseSummary || data.title || "추천 실패");
+        const added = addEventsToCalendar((data.recommendations || []).map(r => toEvent(r, "AI 실시간 연동")));
+        const now = new Date();
+        const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+        if (statusText) statusText.innerText = `${AppState.currentYear}년 ${AppState.currentMonth}월 동기화 완료 (${timeStr}) · 신규 ${added}건`;
+        showToast(added ? `새 행사 ${added}건을 가져왔어요!` : "새로 추가할 행사가 없어요.", added ? "success" : "info");
       } catch (err) {
-        console.warn("Gemini Live Search Sync Fallback: ", err);
+        if (statusText) statusText.innerText = "동기화 실패 — 잠시 후 다시 시도해주세요";
+        showToast(err.message, "info");
       } finally {
         if (icon) icon.classList.remove("animate-spin");
-
+        if (btnText) btnText.innerText = `${AppState.currentMonth}월 실시간 새로고침`;
         renderAppHeaderStats();
         renderCalendar();
         renderRightEventList();
-
-        const now = new Date();
-        const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
-
-        if (statusText) statusText.innerText = `${AppState.currentYear}년 ${AppState.currentMonth}월 동기화 완료 (${timeStr})`;
-        if (btnText) btnText.innerText = `${AppState.currentMonth}월 실시간 새로고침`;
-        showToast(`${AppState.currentYear}년 ${AppState.currentMonth}월 실시간 데이터가 연동되었습니다!`, "success");
       }
     }
 
@@ -1573,6 +1724,46 @@
       document.getElementById("btn-profile-export")?.addEventListener("click", exportHidden);
       document.getElementById("btn-profile-import")?.addEventListener("click", importHidden);
       document.getElementById("btn-profile-wipe")?.addEventListener("click", wipeProfileData);
+
+      // AI 추천 모달
+      document.getElementById("btn-open-ai-modal")?.addEventListener("click", () => setModalOpen("ai-curator-modal", true));
+      document.getElementById("btn-close-ai-modal")?.addEventListener("click", () => setModalOpen("ai-curator-modal", false));
+      document.getElementById("btn-run-ai-curator")?.addEventListener("click", runAICurator);
+      document.getElementById("ai-curator-result")?.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-add-ai]");
+        if (b) addRecToCalendar(lastCuratorRecs[parseInt(b.getAttribute("data-add-ai"), 10)]);
+      });
+
+      // 행사 상세 AI 요약
+      document.getElementById("btn-generate-event-tip")?.addEventListener("click", generateEventTip);
+
+      // 추가 행사 모달
+      document.getElementById("btn-open-extra-modal")?.addEventListener("click", () => {
+        AppState.extraModalMonth = AppState.currentMonth;
+        renderExtraModal();
+        setModalOpen("extra-events-modal", true);
+      });
+      document.getElementById("btn-close-extra-modal")?.addEventListener("click", () => setModalOpen("extra-events-modal", false));
+      document.getElementById("btn-extra-prev-month")?.addEventListener("click", () => {
+        AppState.extraModalMonth = AppState.extraModalMonth === 1 ? 12 : AppState.extraModalMonth - 1;
+        renderExtraModal();
+      });
+      document.getElementById("btn-extra-next-month")?.addEventListener("click", () => {
+        AppState.extraModalMonth = AppState.extraModalMonth === 12 ? 1 : AppState.extraModalMonth + 1;
+        renderExtraModal();
+      });
+      document.getElementById("extra-events-list")?.addEventListener("click", (e) => {
+        if (e.target.closest("#btn-extra-ai-fetch")) { fetchExtraEvents(); return; }
+        const b = e.target.closest("[data-extra-add]");
+        if (b) addRecToCalendar(lastExtraRecs[parseInt(b.getAttribute("data-extra-add"), 10)]);
+      });
+      document.getElementById("custom-event-form")?.addEventListener("submit", submitCustomEvent);
+
+      // 오늘로 이동
+      document.getElementById("btn-today-jump")?.addEventListener("click", () => {
+        goToDate(TODAY_STR);
+        refreshAllViews();
+      });
 
       document.querySelectorAll(".theme-toggle-btn").forEach(btn => {
         btn.addEventListener("click", () => {

@@ -1,3 +1,12 @@
 {
-  "type": "module"
+  "name": "wonhaeng",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0"
+  }
 }
